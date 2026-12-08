@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Coffee Grinder — Bluetooth & Wi-Fi WebApp</title>
+<style>
+  :root { --bg:#12100e; --card:#1e1a17; --accent:#d98a4e; --ble:#4f8cff; --danger:#e05252; --ok:#4caf7d; --txt:#f4efe9; --muted:#9e948a; }
+  * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg); color:var(--txt); padding:16px; }
+  .card { width:100%; max-width:420px; background:var(--card); border-radius:20px; padding:24px; box-shadow:0 16px 40px rgba(0,0,0,.45); }
+  h1 { margin:0 0 6px; font-size:1.45rem; }
+  .sub { color:var(--muted); font-size:.85rem; margin-bottom:18px; }
+  .conn-row { display:flex; gap:8px; margin-bottom:16px; }
+  .conn-row input { flex:1; background:#2b2520; border:1px solid #3a322c; border-radius:10px; padding:10px; color:var(--txt); font-size:.9rem; }
+  .badges { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:18px; }
+  .badge { padding:6px 12px; border-radius:999px; font-size:.8rem; font-weight:600; background:#2b2520; }
+  .badge.ok { background:rgba(76,175,125,.18); color:var(--ok); }
+  .badge.warn { background:rgba(224,82,82,.2); color:var(--danger); }
+  .badge.run { background:rgba(217,138,78,.22); color:var(--accent); }
+  .badge.ble { background:rgba(79,140,255,.2); color:var(--ble); }
+  .timer { text-align:center; font-size:3rem; font-weight:700; font-variant-numeric:tabular-nums; margin:8px 0 16px; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .presets { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:14px 0 18px; }
+  button { border:0; border-radius:12px; padding:12px; font-size:.92rem; font-weight:600; cursor:pointer; color:var(--txt); background:#2d2722; }
+  button:active { transform:scale(.98); }
+  .btn-ble { width:100%; background:var(--ble); color:#fff; margin-bottom:10px; }
+  .btn-start { width:100%; padding:16px; font-size:1.1rem; background:var(--accent); color:#1a120b; margin-bottom:10px; }
+  .btn-start:disabled { opacity:.35; cursor:not-allowed; }
+  .btn-stop { width:100%; padding:16px; font-size:1.1rem; background:var(--danger); }
+  .note { margin-top:14px; font-size:.78rem; color:var(--muted); line-height:1.4; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Coffee Grinder</h1>
+  <div class="sub">Control via Web Bluetooth (BLE) or Wi-Fi</div>
+
+  <button id="btnBle" class="btn-ble" onclick="connectBle()">Connect via Bluetooth (BLE)</button>
+
+  <div class="conn-row">
+    <input id="wifiHost" type="text" value="http://192.168.4.1" placeholder="http://grinder.local">
+    <button onclick="connectWifi()">Use Wi-Fi</button>
+  </div>
+
+  <div class="badges">
+    <span id="bMode" class="badge">Disconnected</span>
+    <span id="bArm" class="badge">--</span>
+    <span id="bState" class="badge">Idle</span>
+    <span id="bFault" class="badge warn" style="display:none">USB Fault</span>
+  </div>
+
+  <div class="timer" id="timer">12.0 s</div>
+  <input id="slider" type="range" min="1" max="45" step="0.5" value="12" oninput="onSlide(this.value)">
+  <div class="presets">
+    <button onclick="setSec(6)">Single 6s</button>
+    <button onclick="setSec(12)">Double 12s</button>
+    <button onclick="setSec(18)">Pour 18s</button>
+  </div>
+
+  <button id="btnStart" class="btn-start" onclick="startGrind()" disabled>START GRIND</button>
+  <button id="btnStop" class="btn-stop" onclick="stopGrind()">EMERGENCY STOP</button>
+
+  <div class="note">
+    <strong>Tip:</strong> Web Bluetooth works in Chrome or Edge on Windows, macOS, and Android.
+    For Wi-Fi mode, join the <code>CoffeeGrinder</code> Wi-Fi network (password: <code>espresso123</code>) or visit <code>http://grinder.local</code>.
+  </div>
+</div>
+
+<script>
+const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+const CMD_UUID     = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+const STATUS_UUID  = '8b0c8c10-6f4a-4b7e-9c12-4b0e8d3f2a11';
+
+let mode = null; // 'ble' or 'wifi'
+let bleCmdChar = null;
+let wifiPollHandle = null;
+let selectedSec = 12.0;
+let isGrinding = false;
+
+function onSlide(v) {
+  selectedSec = parseFloat(v);
+  if (!isGrinding) document.getElementById('timer').textContent = selectedSec.toFixed(1) + ' s';
+}
+function setSec(s) {
+  document.getElementById('slider').value = s;
+  onSlide(s);
+}
+
+function applyStatus(d) {
+  isGrinding = !!d.grinding;
+  const bArm = document.getElementById('bArm');
+  bArm.textContent = d.armed ? 'ARMED' : 'DISARMED';
+  bArm.className = 'badge ' + (d.armed ? 'ok' : 'warn');
+
+  const bState = document.getElementById('bState');
+  bState.textContent = d.grinding ? 'GRINDING' : 'IDLE';
+  bState.className = 'badge ' + (d.grinding ? 'run' : '');
+
+  document.getElementById('bFault').style.display = d.usb_fault ? 'inline-block' : 'none';
+  document.getElementById('btnStart').disabled = !d.armed || d.grinding;
+
+  if (d.grinding) {
+    document.getElementById('timer').textContent = (d.remaining_ms / 1000).toFixed(1) + ' s';
+  } else {
+    document.getElementById('timer').textContent = selectedSec.toFixed(1) + ' s';
+  }
+}
+
+async function connectBle() {
+  if (!navigator.bluetooth) {
+    alert('Web Bluetooth is not supported in this browser. Open this file in Chrome or Edge.');
+    return;
+  }
+  try {
+    if (wifiPollHandle) { clearInterval(wifiPollHandle); wifiPollHandle = null; }
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: 'CoffeeGrinder' }],
+      optionalServices: [SERVICE_UUID]
+    });
+    device.addEventListener('gattserverdisconnected', () => {
+      mode = null; bleCmdChar = null;
+      document.getElementById('bMode').textContent = 'BLE Disconnected';
+      document.getElementById('bMode').className = 'badge warn';
+      document.getElementById('btnStart').disabled = true;
+    });
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    bleCmdChar = await service.getCharacteristic(CMD_UUID);
+    const statusChar = await service.getCharacteristic(STATUS_UUID);
+
+    statusChar.addEventListener('characteristicvaluechanged', (ev) => {
+      const txt = new TextDecoder().decode(ev.target.value);
+      try { applyStatus(JSON.parse(txt)); } catch (e) {}
+    });
+    await statusChar.startNotifications();
+
+    const initVal = await statusChar.readValue();
+    try { applyStatus(JSON.parse(new TextDecoder().decode(initVal))); } catch (e) {}
+
+    mode = 'ble';
+    document.getElementById('bMode').textContent = 'Bluetooth Connected';
+    document.getElementById('bMode').className = 'badge ble';
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function connectWifi() {
+  mode = 'wifi';
+  bleCmdChar = null;
+  document.getElementById('bMode').textContent = 'Wi-Fi Mode';
+  document.getElementById('bMode').className = 'badge ok';
+  if (wifiPollHandle) clearInterval(wifiPollHandle);
+  wifiPollHandle = setInterval(pollWifi, 250);
+  pollWifi();
+}
+
+async function pollWifi() {
+  const base = document.getElementById('wifiHost').value.replace(/\/$/, '');
+  try {
+    const r = await fetch(base + '/api/status');
+    applyStatus(await r.json());
+  } catch (e) {}
+}
+
+async function sendBle(cmd) {
+  if (!bleCmdChar) return;
+  await bleCmdChar.writeValue(new TextEncoder().encode(cmd));
+}
+
+async function startGrind() {
+  const ms = Math.round(selectedSec * 1000);
+  if (mode === 'ble') {
+    await sendBle('GRIND:' + ms);
+  } else if (mode === 'wifi') {
+    const base = document.getElementById('wifiHost').value.replace(/\/$/, '');
+    await fetch(base + '/api/grind?ms=' + ms, { method: 'POST' });
+    pollWifi();
+  }
+}
+
+async function stopGrind() {
+  if (mode === 'ble') {
+    await sendBle('STOP');
+  } else if (mode === 'wifi') {
+    const base = document.getElementById('wifiHost').value.replace(/\/$/, '');
+    await fetch(base + '/api/stop', { method: 'POST' });
+    pollWifi();
+  }
+}
+</script>
+</body>
+</html>
